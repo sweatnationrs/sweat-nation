@@ -280,7 +280,7 @@ public class SweatNationPlugin extends Plugin implements SweatNationController
 	}
 
 	@Override
-	protected void startUp()
+	protected void startUp() throws Exception
 	{
 		wsClient.registerMessage(LocationUpdate.class);
 		wsClient.registerMessage(RallyCall.class);
