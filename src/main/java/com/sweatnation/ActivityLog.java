@@ -134,6 +134,17 @@ public class ActivityLog
 		dirty = true;
 	}
 
+	/** Fjerner hendelser eldre enn cutoff (epoch ms). Returnerer true hvis noe ble fjernet. */
+	public synchronized boolean pruneBefore(long cutoff)
+	{
+		boolean removed = events.values().removeIf(e -> e == null || e.time < cutoff);
+		if (removed)
+		{
+			dirty = true;
+		}
+		return removed;
+	}
+
 	/** Skriver til disk hvis noe er endret. Kalles fra en bakgrunnstråd. */
 	public void saveIfDirty()
 	{

@@ -28,7 +28,7 @@ public interface SweatNationController
 	WorldPoint getLocalLocation();
 	int getLocalWorld();
 	void focusOnMap(WorldPoint point);
-	void hopToWorld(int world);
+	void copyHopCommand(int world);
 
 	RallyState getActiveRally();
 	boolean isMyRally();

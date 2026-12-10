@@ -51,7 +51,6 @@ import net.runelite.api.WorldType;
 import net.runelite.api.Point;
 import net.runelite.api.Skill;
 import net.runelite.api.Tile;
-import net.runelite.api.World;
 import net.runelite.api.clan.ClanChannel;
 import net.runelite.api.coords.WorldPoint;
 import net.runelite.api.Actor;
@@ -84,13 +83,11 @@ import net.runelite.client.config.ConfigManager;
 import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.eventbus.Subscribe;
 import net.runelite.client.events.PluginMessage;
-import net.runelite.client.input.MouseManager;
 import net.runelite.client.plugins.PluginManager;
 import net.runelite.client.events.ConfigChanged;
 import net.runelite.client.events.PartyChanged;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.game.ItemStack;
-import net.runelite.client.game.WorldService;
 import net.runelite.client.party.PartyMember;
 import net.runelite.client.party.PartyService;
 import net.runelite.client.party.WSClient;
@@ -107,8 +104,6 @@ import net.runelite.client.ui.overlay.worldmap.WorldMapPointManager;
 import net.runelite.client.util.ImageUtil;
 import net.runelite.client.util.LinkBrowser;
 import net.runelite.client.util.Text;
-import net.runelite.client.util.WorldUtil;
-import net.runelite.http.api.worlds.WorldResult;
 
 @PluginDescriptor(
 	name = "SWEAT NATION",
@@ -118,20 +113,72 @@ import net.runelite.http.api.worlds.WorldResult;
 public class SweatNationPlugin extends Plugin implements SweatNationController
 {
 	static final String CONFIG_GROUP = "sweatnation";
+	private static final String LOG_DAY_KEY = "logDay";
+	private static final String NEW_DAY_KEY = "newDayPending";
+	private static final long RESET_HOUR = 4; // døgnskille kl. 04:00
 
 	/** Verdenskartets kartvisning (interface 595, komponent 7). */
 	private static final int WORLD_MAP_GROUP = 595;
 	private static final int WORLD_MAP_VIEW_CHILD = 7;
 	private static final String RALLY_OPTION = L.t("Rohirrim! her", "Rohirrim! here");
-	private static final String HOP_OPTION = L.t("Hopp til", "Hop to");
 	private static final long MEMBER_TIMEOUT_MS = 3 * 60_000L;
 	/** Send posisjon hver 3. tick (≈1,8 s) når du beveger deg – sanntid uten å spamme party-serveren. */
 	private static final int SEND_EVERY_TICKS = 3;
 
 	// Spillmeldinger som blir til hendelser i aktivitetsloggen
 	private static final Pattern KC = Pattern.compile("Your (?:completed )?(.+?) (?:kill |success |harvest |completion |completed )?count is: ([\\d,]+)");
+	/**
+	 * Teller som IKKE skal vises som «drap»: agility-baner og «miscellaneous»-aktiviteter
+	 * (Wintertodt, Tempoross, GOTR osv.) fra RuneLite sine chat-kommandoer.
+	 */
+	private static final java.util.Set<String> KC_NON_KILL = buildNonKill();
+
+	private static java.util.Set<String> buildNonKill()
+	{
+		String[] names = {
+			// Agility-baner
+			"Gnome Stronghold Agility", "Agility Arena", "Shayzien Basic Agility Course", "Draynor Village Rooftop",
+			"Al Kharid Rooftop", "Werewolf Skullball", "Agility Pyramid", "Penguin Agility", "Varrock Rooftop",
+			"Barbarian Outpost", "Canifis Rooftop", "Ape Atoll Agility", "Shayzien Advanced Agility Course",
+			"Falador Rooftop", "Colossal Wyrm Agility Course", "Hallowed Sepulchre", "Wilderness Agility",
+			"Werewolf Agility", "Seers' Village Rooftop", "Dorgesh-Kaan Agility", "Pollnivneach Rooftop",
+			"Prifddinas Agility Course", "Rellekka Rooftop", "Ardougne Rooftop",
+			// Miscellaneous
+			"Wintertodt", "Tempoross", "Guardians of the Rift", "Hunter Rumours", "Herbiboar",
+			"Bird's egg sacrifices", "Larran's big chest", "Larran's small chest", "Brimstone chest", "Crystal chest",
+		};
+		java.util.Set<String> set = new java.util.HashSet<>();
+		for (String n : names)
+		{
+			set.add(normCount(n));
+		}
+		return set;
+	}
+
+	private static String normCount(String s)
+	{
+		return s.toLowerCase().replaceAll("[^a-z0-9]+", " ").trim();
+	}
+
+	/** Skal denne «count is:»-meldingen holdes utenfor draplista? */
+	private static boolean isNonKillCount(String name)
+	{
+		String n = normCount(name);
+		for (String ex : KC_NON_KILL)
+		{
+			if (n.contains(ex)) // dekker ekstra ord, f.eks. «subdued Wintertodt» og «Ardougne Rooftop lap»
+			{
+				return true;
+			}
+		}
+		// fang opp eventuelle nye agility-baner
+		return n.contains("agility") || n.contains("rooftop") || n.contains("sepulchre");
+	}
+
 	private static final Pattern CLUE = Pattern.compile("You have completed ([\\d,]+) (\\w+) Treasure Trails?");
 	private static final Pattern QUEST = Pattern.compile("Congratulations, you've completed an? (?:\\w+ )?quest: (.+)");
+	// Fullført helt diary-nivå (ikke enkeltoppgaver): «... completed all of the <nivå> tasks in the <område> area ...»
+	private static final Pattern DIARY = Pattern.compile("completed all of the (easy|medium|hard|elite) tasks in the (.+?) area", Pattern.CASE_INSENSITIVE);
 	private static final Pattern COLLECTION = Pattern.compile("New item added to your collection log: (.+)");
 	private static final String[] PET_MESSAGES = {
 		"You have a funny feeling like you're being followed",
@@ -180,35 +227,12 @@ public class SweatNationPlugin extends Plugin implements SweatNationController
 	private volatile Teleports.Advice teleportAdvice;
 	@Inject private EventBus eventBus;
 	@Inject private PluginManager pluginManager;
-	@Inject private MouseManager mouseManager;
 
 	private volatile double markerScale = 1.0;
 	private volatile WorldPoint pendingFocus;
 	private boolean shortestPathActive;
-	private final net.runelite.client.input.MouseAdapter mapMouse = new net.runelite.client.input.MouseAdapter()
-	{
-		@Override
-		public java.awt.event.MouseEvent mouseClicked(java.awt.event.MouseEvent e)
-		{
-			if (e.getClickCount() == 2 && javax.swing.SwingUtilities.isLeftMouseButton(e))
-			{
-				int x = e.getX();
-				int y = e.getY();
-				clientThread.invokeLater(() ->
-				{
-					MemberState m = memberAt(x, y);
-					if (m != null && m.getWorld() != client.getWorld())
-					{
-						hopToWorld(m.getWorld());
-					}
-				});
-			}
-			return e;
-		}
-	};
 	@Inject private Notifier notifier;
 	@Inject private ChatMessageManager chatMessageManager;
-	@Inject private WorldService worldService;
 	@Inject private ItemManager itemManager;
 	@Inject private net.runelite.client.audio.AudioPlayer audioPlayer;
 	@Inject private net.runelite.client.game.SkillIconManager skillIconManager;
@@ -218,6 +242,7 @@ public class SweatNationPlugin extends Plugin implements SweatNationController
 
 	private ActivityLog activityLog;
 	private ScheduledFuture<?> saveTask;
+	private ScheduledFuture<?> dailyTask;
 	private final Map<Skill, Integer> levels = new EnumMap<>(Skill.class);
 	private volatile String clanDisplayName;
 	/** Navnet på klanen du er medlem av akkurat nå (null = ingen / ikke logget inn). */
@@ -249,7 +274,6 @@ public class SweatNationPlugin extends Plugin implements SweatNationController
 	private int ticksSinceSend;
 	private int tickCounter;
 	private String autoJoinedCode;
-	private World pendingHop;
 
 	@Provides
 	SweatNationConfig provideConfig(ConfigManager configManager)
@@ -278,9 +302,12 @@ public class SweatNationPlugin extends Plugin implements SweatNationController
 
 		activityLog = new ActivityLog(gson, new File(RuneLite.RUNELITE_DIR, "sweatnation"));
 		activityLog.open(partyService.isInParty() ? partyService.getPartyPassphrase() : null);
+		activityLog.pruneBefore(sweatCutoffMillis()); // ikke vis gammel logg fra før 04:00
 		saveTask = executor.scheduleWithFixedDelay(activityLog::saveIfDirty, 30, 30, TimeUnit.SECONDS);
 		loggedOutAt = client.getGameState() == GameState.LOGGED_IN ? 0 : System.currentTimeMillis();
 		offlineTask = executor.scheduleWithFixedDelay(this::checkLoggedOut, 30, 30, TimeUnit.SECONDS);
+		checkDailyReset(); // nullstill loggen hvis en ny dag har begynt siden sist
+		dailyTask = executor.scheduleWithFixedDelay(this::checkDailyReset, 1, 1, TimeUnit.MINUTES);
 
 		L.setEnglish(config.language() == SweatNationConfig.Language.ENGLISH);
 		rallyBanner = ImageUtil.loadImageResource(SweatNationPlugin.class, "rally_banner.png");
@@ -299,7 +326,6 @@ public class SweatNationPlugin extends Plugin implements SweatNationController
 		overlayManager.add(teleportOverlay);
 		overlayManager.add(teamHudOverlay);
 		overlayManager.add(teamMinimapOverlay);
-		mouseManager.registerMouseListener(mapMouse);
 
 		lastSentLocation = null;
 		// Allerede i klanchatten når pluginen slås på?
@@ -343,6 +369,11 @@ public class SweatNationPlugin extends Plugin implements SweatNationController
 			offlineTask.cancel(false);
 			offlineTask = null;
 		}
+		if (dailyTask != null)
+		{
+			dailyTask.cancel(false);
+			dailyTask = null;
+		}
 		ActivityLog logToSave = activityLog;
 		executor.execute(logToSave::saveIfDirty);
 		levels.clear();
@@ -354,7 +385,6 @@ public class SweatNationPlugin extends Plugin implements SweatNationController
 		overlayManager.remove(teleportOverlay);
 		overlayManager.remove(teamHudOverlay);
 		overlayManager.remove(teamMinimapOverlay);
-		mouseManager.unregisterMouseListener(mapMouse);
 		clearRally();
 		clearAllMembers();
 		clearDeaths();
@@ -438,6 +468,7 @@ public class SweatNationPlugin extends Plugin implements SweatNationController
 		if (e.getGameState() == GameState.LOGGED_IN)
 		{
 			lastSentLocation = null; // send posisjon på nytt etter innlogging / world hop
+			flushNewDayMessage(); // «Ny dag, ny sweat» ved første pålogging etter 04:00
 			if (loggedOutAt != 0)
 			{
 				loggedOutAt = 0;
@@ -463,12 +494,6 @@ public class SweatNationPlugin extends Plugin implements SweatNationController
 		if (tickCounter % 2 == 0 && activeRally != null)
 		{
 			readMagicState();
-		}
-
-		if (pendingHop != null)
-		{
-			client.hopToWorld(pendingHop);
-			pendingHop = null;
 		}
 
 		Player lp = client.getLocalPlayer();
@@ -575,46 +600,6 @@ public class SweatNationPlugin extends Plugin implements SweatNationController
 	}
 
 	/** Finner medlemmet hvis merke er under musepekeren på verdenskartet. */
-	private MemberState memberAt(int mouseX, int mouseY)
-	{
-		Widget view = client.getWidget(WORLD_MAP_GROUP, WORLD_MAP_VIEW_CHILD);
-		WorldMap map = client.getWorldMap();
-		if (view == null || view.isHidden() || map == null || !config.liveMap())
-		{
-			return null;
-		}
-		java.awt.Rectangle b = view.getBounds();
-		if (!b.contains(mouseX, mouseY))
-		{
-			return null;
-		}
-		float zoom = map.getWorldMapZoom();
-		Point center = map.getWorldMapPosition();
-		int radius = (int) Math.round(18 * markerScale);
-		MemberState best = null;
-		double bestD = Double.MAX_VALUE;
-		for (MemberState m : members.values())
-		{
-			WorldPoint wp = m.getLocation();
-			if (wp == null)
-			{
-				continue;
-			}
-			double sx = b.getCenterX() + (wp.getX() - center.getX()) * zoom;
-			double sy = b.getCenterY() - (wp.getY() - center.getY()) * zoom;
-			// merket står litt over selve punktet; godta klikk på både merke og navneskilt
-			double dx = mouseX - sx;
-			double dy = mouseY - (sy - radius * 0.6);
-			double d = Math.sqrt(dx * dx + dy * dy * 0.6);
-			if (d < radius * 1.6 && d < bestD)
-			{
-				bestD = d;
-				best = m;
-			}
-		}
-		return best;
-	}
-
 	/** Hvem som har angrepet deg den siste tiden (for «drept av …»). */
 	private final Map<Actor, Long> recentAttackers = new java.util.WeakHashMap<>();
 	private static final long ATTACKER_MEMORY_MS = 15_000;
@@ -803,6 +788,10 @@ public class SweatNationPlugin extends Plugin implements SweatNationController
 		Matcher m = KC.matcher(msg);
 		if (m.find())
 		{
+			if (isNonKillCount(m.group(1)))
+			{
+				return; // agility-baner og miscellaneous skal ikke på draplista
+			}
 			long n = parseNum(m.group(2));
 			record(ActivityEvent.Type.KILL, "drepte " + m.group(1) + " (KC " + m.group(2) + ")",
 				"killed " + m.group(1) + " (KC " + m.group(2) + ")", n);
@@ -820,6 +809,18 @@ public class SweatNationPlugin extends Plugin implements SweatNationController
 		{
 			String quest = m.group(1).replaceAll("[.!]+$", "");
 			record(ActivityEvent.Type.QUEST, "fullførte questen " + quest, "completed the quest " + quest, 0);
+			return;
+		}
+		m = DIARY.matcher(msg);
+		if (m.find())
+		{
+			String diff = m.group(1).toLowerCase();
+			String area = m.group(2).trim();
+			String diffEn = Character.toUpperCase(diff.charAt(0)) + diff.substring(1);
+			String diffNo = diff.equals("easy") ? "Lett" : diff.equals("medium") ? "Middels"
+				: diff.equals("hard") ? "Vanskelig" : "Elite";
+			record(ActivityEvent.Type.QUEST, "fullførte " + area + "-diaryen (" + diffNo + ")",
+				"completed the " + area + " " + diffEn + " diary", 0);
 			return;
 		}
 		m = COLLECTION.matcher(msg);
@@ -910,8 +911,13 @@ public class SweatNationPlugin extends Plugin implements SweatNationController
 			return;
 		}
 		boolean changed = false;
+		long cutoff = sweatCutoffMillis();
 		for (ActivityEvent ev : m.events)
 		{
+			if (ev == null || ev.time < cutoff)
+			{
+				continue; // ikke ta inn andres hendelser fra før dagens 04:00
+			}
 			changed |= activityLog.add(ev);
 		}
 		if (changed)
@@ -1038,17 +1044,6 @@ public class SweatNationPlugin extends Plugin implements SweatNationController
 		{
 			return;
 		}
-		Point mouse = client.getMouseCanvasPosition();
-		MemberState member = memberAt(mouse.getX(), mouse.getY());
-		if (member != null && member.getWorld() != client.getWorld())
-		{
-			int w = member.getWorld();
-			client.createMenuEntry(-1)
-				.setOption(HOP_OPTION)
-				.setTarget("<col=b07cff>" + member.getName() + "</col> (W" + w + ")")
-				.setType(MenuAction.RUNELITE)
-				.onClick(me -> hopToWorld(w));
-		}
 		client.createMenuEntry(-1)
 			.setOption(RALLY_OPTION)
 			.setTarget("<col=b05cff>SWEAT NATION</col>")
@@ -1123,6 +1118,7 @@ public class SweatNationPlugin extends Plugin implements SweatNationController
 		{
 			al.saveIfDirty();
 			al.open(partyService.isInParty() ? partyService.getPartyPassphrase() : null);
+			al.pruneBefore(sweatCutoffMillis()); // loggen lastes på nytt ved gruppebytte – rydd bort gårsdagen
 		}
 		if (!partyService.isInParty())
 		{
@@ -1575,37 +1571,19 @@ public class SweatNationPlugin extends Plugin implements SweatNationController
 	}
 
 	@Override
-	public void hopToWorld(int worldId)
+	public void copyHopCommand(int worldId)
 	{
 		clientThread.invokeLater(() ->
 		{
-			if (worldId == client.getWorld())
+			if (worldId <= 0 || worldId == client.getWorld())
 			{
 				chat(L.t("Du er allerede på verden ", "You're already on world ") + worldId + ".");
 				return;
 			}
-			WorldResult result = worldService.getWorlds();
-			net.runelite.http.api.worlds.World w = result == null ? null : result.findWorld(worldId);
-			if (w == null)
-			{
-				warn(L.t("Fant ikke verden ", "Could not find world ") + worldId + ".");
-				return;
-			}
-			World rsWorld = client.createWorld();
-			rsWorld.setActivity(w.getActivity());
-			rsWorld.setAddress(w.getAddress());
-			rsWorld.setId(w.getId());
-			rsWorld.setPlayerCount(w.getPlayers());
-			rsWorld.setTypes(WorldUtil.toWorldTypes(w.getTypes()));
-
-			if (client.getGameState() == GameState.LOGIN_SCREEN)
-			{
-				client.changeWorld(rsWorld);
-				return;
-			}
-			chat(L.t("Hopper til verden ", "Hopping to world ") + worldId + "...");
-			client.openWorldHopper();
-			pendingHop = rsWorld; // hopper på neste tick når world hopper er åpen
+			// Selve verdensbyttet gjøres av RuneLite sin innebygde ::hop-kommando, ikke av pluginen.
+			copyToClipboard("::hop " + worldId);
+			chat(L.t("Kopierte «::hop " + worldId + "» – lim det inn i chatten i spillet og trykk Enter for å hoppe til verden " + worldId + ".",
+				"Copied \"::hop " + worldId + "\" – paste it into the game chat and press Enter to hop to world " + worldId + "."));
 		});
 	}
 
@@ -1650,8 +1628,7 @@ public class SweatNationPlugin extends Plugin implements SweatNationController
 			memberMarkerKey.put(s.getMemberId(), key);
 			worldMapPointManager.add(p);
 		}
-		p.setTooltip(s.getName() + L.t(" – verden ", " – world ") + s.getWorld() + " – lvl " + s.getCombatLevel()
-			+ (sameWorld ? "" : L.t(" – dobbeltklikk for å hoppe dit", " – double-click to hop there")));
+		p.setTooltip(s.getName() + L.t(" – verden ", " – world ") + s.getWorld() + " – lvl " + s.getCombatLevel());
 	}
 
 	private void removeMember(long id)
@@ -3370,6 +3347,69 @@ public class SweatNationPlugin extends Plugin implements SweatNationController
 			.type(ChatMessageType.CONSOLE)
 			.runeLiteFormattedMessage(msg)
 			.build());
+	}
+
+	/** «Sweat-dagen» med døgnskille kl. 04:00: alt før kl. 04 regnes til g&aring;rsdagen. */
+	private static java.time.LocalDate sweatDay()
+	{
+		return java.time.LocalDateTime.now().minusHours(RESET_HOUR).toLocalDate();
+	}
+
+	/** Siste 04:00-grense som epoch ms. Hendelser før denne regnes til en tidligere dag. */
+	private static long sweatCutoffMillis()
+	{
+		java.time.LocalDateTime now = java.time.LocalDateTime.now();
+		java.time.LocalDateTime boundary = now.toLocalDate().atTime((int) RESET_HOUR, 0);
+		if (now.isBefore(boundary))
+		{
+			boundary = boundary.minusDays(1);
+		}
+		return boundary.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
+	}
+
+	/** Nullstiller aktivitetsloggen ved døgnskifte kl. 04:00 – en ny dag er en ny sweat. */
+	private void checkDailyReset()
+	{
+		if (activityLog == null)
+		{
+			return;
+		}
+		// Fjern alt fra før siste 04:00. Dette gjelder også logg som nettopp ble lastet inn på nytt fra disk.
+		if (activityLog.pruneBefore(sweatCutoffMillis()))
+		{
+			refreshPanel();
+		}
+		String today = sweatDay().toString();
+		String stored = configManager.getConfiguration(CONFIG_GROUP, LOG_DAY_KEY);
+		if (!today.equals(stored))
+		{
+			configManager.setConfiguration(CONFIG_GROUP, LOG_DAY_KEY, today);
+			if (stored != null)
+			{
+				// En faktisk ny dag (ikke aller første oppstart). Meldingen vises ved første pålogging etter 04:00.
+				configManager.setConfiguration(CONFIG_GROUP, NEW_DAY_KEY, "true");
+			}
+		}
+		flushNewDayMessage();
+	}
+
+	/** «Ny dag, ny sweat» ved første pålogging etter kl. 04:00. Flagget står til du faktisk er logget inn. */
+	private void flushNewDayMessage()
+	{
+		if (!"true".equals(configManager.getConfiguration(CONFIG_GROUP, NEW_DAY_KEY)))
+		{
+			return;
+		}
+		clientThread.invokeLater(() ->
+		{
+			if (client.getGameState() != GameState.LOGGED_IN
+				|| !"true".equals(configManager.getConfiguration(CONFIG_GROUP, NEW_DAY_KEY)))
+			{
+				return;
+			}
+			configManager.setConfiguration(CONFIG_GROUP, NEW_DAY_KEY, "false");
+			say(L.t("Ny dag, ny sweat – aktivitetsloggen er nullstilt.", "New day, new sweat – the activity log has been reset."));
+		});
 	}
 
 	private void refreshPanel()

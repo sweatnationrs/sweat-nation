@@ -657,7 +657,7 @@ public class SweatNationPanel extends PluginPanel
 		map.addActionListener(e -> ctl.focusOnMap(m.getLocation()));
 		OsrsUi.StoneButton hop = new OsrsUi.StoneButton(sameWorld ? L.t("Samme verden", "Same world") : L.t("Hopp til W", "Hop to W") + m.getWorld()).small();
 		hop.setEnabled(!sameWorld);
-		hop.addActionListener(e -> ctl.hopToWorld(m.getWorld()));
+		hop.addActionListener(e -> ctl.copyHopCommand(m.getWorld()));
 		btns.add(map);
 		btns.add(hop);
 		row.add(btns, BorderLayout.SOUTH);
@@ -724,7 +724,7 @@ public class SweatNationPanel extends PluginPanel
 		if (r.getWorld() != ctl.getLocalWorld())
 		{
 			OsrsUi.StoneButton hop = new OsrsUi.StoneButton(L.t("Hopp til W", "Hop to W") + r.getWorld()).small();
-			hop.addActionListener(e -> ctl.hopToWorld(r.getWorld()));
+			hop.addActionListener(e -> ctl.copyHopCommand(r.getWorld()));
 			btns.add(hop);
 		}
 		OsrsUi.StoneButton end = new OsrsUi.StoneButton(ctl.isMyRally() ? L.t("Avslutt Rohirrim!", "End Rohirrim!") : L.t("Skjul", "Hide")).small();
