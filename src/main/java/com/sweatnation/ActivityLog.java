@@ -2,24 +2,21 @@ package com.sweatnation;
 
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
-import java.io.File;
-import java.io.Reader;
-import java.io.Writer;
+import java.io.BufferedReader;
 import java.lang.reflect.Type;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import net.runelite.client.util.Filepath;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Aktivitetsloggen for gruppa. Lagres i .runelite/sweatnation/ per gruppe,
- * så historikken er der neste gang du logger inn.
+ * Aktivitetsloggen for gruppa. Lagres i plugin-mappa (.runelite/plugin-data/sweatnation/) per gruppe,
+ * så historikken er der neste gang du logger inn. All fillesing og -skriving går gjennom RuneLite sin
+ * Filepath, som er påkrevd for plugins på Plugin Hub.
  */
 public class ActivityLog
 {
@@ -28,12 +25,12 @@ public class ActivityLog
 	private static final Type LIST_TYPE = new TypeToken<List<ActivityEvent>>() { }.getType();
 
 	private final Gson gson;
-	private final File dir;
+	private final Filepath dir;
 	private final Map<String, ActivityEvent> events = new LinkedHashMap<>();
-	private File file;
+	private Filepath file;
 	private volatile boolean dirty;
 
-	public ActivityLog(Gson gson, File dir)
+	public ActivityLog(Gson gson, Filepath dir)
 	{
 		this.gson = gson;
 		this.dir = dir;
@@ -44,18 +41,18 @@ public class ActivityLog
 	{
 		events.clear();
 		dirty = false;
-		if (groupCode == null)
+		if (groupCode == null || dir == null)
 		{
 			file = null;
 			return;
 		}
 		String safe = groupCode.toLowerCase().replaceAll("[^a-z0-9-]+", "_");
-		file = new File(dir, "historikk-" + safe + ".json");
-		if (!file.exists())
+		file = dir.join("historikk-" + safe + ".json");
+		if (!file.isFile())
 		{
 			return;
 		}
-		try (Reader r = Files.newBufferedReader(file.toPath(), StandardCharsets.UTF_8))
+		try (BufferedReader r = file.openBufferedReader())
 		{
 			List<ActivityEvent> list = gson.fromJson(r, LIST_TYPE);
 			if (list != null)
@@ -148,7 +145,7 @@ public class ActivityLog
 	/** Skriver til disk hvis noe er endret. Kalles fra en bakgrunnstråd. */
 	public void saveIfDirty()
 	{
-		File f;
+		Filepath f;
 		String json;
 		synchronized (this)
 		{
@@ -162,13 +159,8 @@ public class ActivityLog
 		}
 		try
 		{
-			dir.mkdirs();
-			File tmp = new File(dir, f.getName() + ".tmp");
-			try (Writer w = Files.newBufferedWriter(tmp.toPath(), StandardCharsets.UTF_8))
-			{
-				w.write(json);
-			}
-			Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.REPLACE_EXISTING);
+			dir.createDirectories();
+			f.write(json);
 		}
 		catch (Exception e)
 		{

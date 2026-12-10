@@ -21,7 +21,6 @@ import com.sweatnation.messages.TeamStatus;
 import java.awt.Toolkit;
 import java.awt.datatransfer.StringSelection;
 import java.awt.image.BufferedImage;
-import java.io.File;
 import java.util.EnumMap;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -73,7 +72,6 @@ import net.runelite.api.events.MenuOpened;
 import net.runelite.api.widgets.Widget;
 import net.runelite.api.worldmap.WorldMap;
 import net.runelite.client.Notifier;
-import net.runelite.client.RuneLite;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.chat.ChatColorType;
 import net.runelite.client.chat.ChatMessageBuilder;
@@ -300,7 +298,7 @@ public class SweatNationPlugin extends Plugin implements SweatNationController
 		wsClient.registerMessage(BuffState.class);
 		wsClient.registerMessage(BuffIcon.class);
 
-		activityLog = new ActivityLog(gson, new File(RuneLite.RUNELITE_DIR, "sweatnation"));
+		activityLog = new ActivityLog(gson, getPluginDirectory());
 		activityLog.open(partyService.isInParty() ? partyService.getPartyPassphrase() : null);
 		activityLog.pruneBefore(sweatCutoffMillis()); // ikke vis gammel logg fra før 04:00
 		saveTask = executor.scheduleWithFixedDelay(activityLog::saveIfDirty, 30, 30, TimeUnit.SECONDS);
