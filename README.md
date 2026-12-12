@@ -4,8 +4,8 @@ A RuneLite plugin for clans and groups of friends. Everyone with the plugin shar
 
 
 
-!\[The panel](docs/preview.png)
-!\[The live map](docs/kart.png)
+![The panel](docs/preview.png)
+![The live map](docs/kart.png)
 
 ## Features
 
